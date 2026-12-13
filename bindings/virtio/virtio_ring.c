@@ -34,9 +34,7 @@
  * starting at index head.
  * Make sure the vq-bufs are cleaned before using them again.
  */
-int virtq_add_descriptor_chain(struct virtq *vq,
-                               uint16_t head,
-                               uint16_t num)
+int virtq_add_descriptor_chain(struct virtq *vq, uint16_t head, uint16_t num)
 {
     uint16_t mask = vq->num - 1;
     struct virtq_desc *desc;
@@ -61,8 +59,8 @@ int virtq_add_descriptor_chain(struct virtq *vq,
          * the interrupt handler we can just cast this pointer back into a
          * 'struct io_buffer'.
          */
-        assert(vq->bufs[i].data == (uint8_t *) &vq->bufs[i]);
-        desc->addr = (uint64_t) vq->bufs[i].data;
+        assert(vq->bufs[i].data == (uint8_t *)&vq->bufs[i]);
+        desc->addr = (uint64_t)vq->bufs[i].data;
         desc->len = vq->bufs[i].len;
         desc->flags = VIRTQ_DESC_F_NEXT | vq->bufs[i].extra_flags;
 
@@ -75,8 +73,12 @@ int virtq_add_descriptor_chain(struct virtq *vq,
     desc->flags &= ~VIRTQ_DESC_F_NEXT;
 
     vq->num_avail -= num;
-    /* Memory barriers should be unnecessary with one processor */
     vq->avail->ring[vq->avail->idx & mask] = head;
+    /*
+     * Ensure the descriptor and avail ring entries are visible to the host
+     * before updating avail->idx.
+     */
+    virtio_wmb();
     /* avail->idx always increments and wraps naturally at 65536 */
     vq->avail->idx++;
     vq->next_avail += num;
@@ -88,9 +90,11 @@ void virtq_init_rings(uint16_t pci_base, struct virtq *vq, int selector)
 {
     uint8_t *data;
     size_t pgs;
-    
+
     outw(pci_base + VIRTIO_PCI_QUEUE_SEL, selector);
     vq->last_used = vq->next_avail = 0;
+    vq->uses_event_idx = 0;
+    vq->last_notified_idx = 0;
     vq->num = vq->num_avail = inw(pci_base + VIRTIO_PCI_QUEUE_SIZE);
 
     pgs = ((VIRTQ_SIZE(vq->num) - 1) >> PAGE_SHIFT) + 1;
@@ -105,6 +109,6 @@ void virtq_init_rings(uint16_t pci_base, struct virtq *vq, int selector)
     vq->used = (struct virtq_used *)(data + VIRTQ_OFF_USED(vq->num));
 
     outw(pci_base + VIRTIO_PCI_QUEUE_SEL, selector);
-    outl(pci_base + VIRTIO_PCI_QUEUE_PFN, (uint64_t) data
-         >> VIRTIO_PCI_QUEUE_ADDR_SHIFT);
+    outl(pci_base + VIRTIO_PCI_QUEUE_PFN,
+         (uint64_t)data >> VIRTIO_PCI_QUEUE_ADDR_SHIFT);
 }

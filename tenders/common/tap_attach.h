@@ -32,7 +32,15 @@
  * Returns -1 and an appropriate errno on failure (ENOENT if the interface does
  * not exist), and the tap device file descriptor on success.
  */
-int tap_attach(const char *ifname);
+int tap_attach(const char *ifname, int *mtu);
+
+/*
+ * Same as (tap_attach) but also lets the user to specify (extra) flags when we
+ * allocate file-descriptors from the given (ifname) TAP interface. These flags
+ * don't apply (and are just ignored) for pre-opened TAP interfaces ("@<num>").
+ * These flags are only used on Linux systems, we ignore them on BSD systems.
+ */
+int tap_attach_with_flags(const char *ifname, int *mtu, int extra);
 
 /*
  * Generate a random, locally-administered and unicast MAC address, and store it

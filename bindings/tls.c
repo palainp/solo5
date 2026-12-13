@@ -22,30 +22,36 @@
 
 /* _stdata is the address begining of the "not bss" thread variables block */
 extern char _stdata[];
-#define TDATA ((void*)_stdata)
+#define TDATA ((void *)_stdata)
 
 /* _ltdata and _ltbss are the lengths of the tdata and tbss blocks */
 extern char _ltdata[], _ltbss[];
 #define LTDATA ((size_t)_ltdata)
-#define LTBSS ((size_t)_ltbss)
+#define LTBSS  ((size_t)_ltbss)
 
 /* The following define the overhead to the tdata and tbss blocks
  * It's processor related
  */
 #if defined(__x86_64__) || defined(__powerpc64__)
-    /* Variant II */
-    struct tcb {
-        void* tp;
-    };
+/* Variant II */
+struct tcb {
+    void *tp;
+};
 
-    #define PPC64_TLS_OFFSET 0x7000
+#define PPC64_TLS_OFFSET 0x7000
 
 #elif defined(__aarch64__)
-    /* Variant I */
-    struct tcb {
-        void* tp;
-        void* pad;
-    };
+/* Variant I */
+struct tcb {
+    void *tp;
+    void *pad;
+};
+
+#elif defined(__riscv) && (__riscv_xlen == 64)
+/* Variant I, but with no gap above tp, so the block starts at tp exactly */
+struct tcb {
+    void *tp;
+};
 
 #else
 #error Unsupported architecture
@@ -65,6 +71,8 @@ uintptr_t solo5_tls_tp_offset(uintptr_t tls)
     tp = tls + LTDATA + LTBSS;
 #elif defined(__aarch64__)
     tp = tls;
+#elif defined(__riscv) && (__riscv_xlen == 64)
+    tp = tls + sizeof(struct tcb);
 #else
 #error Unsupported architecture
 #endif
@@ -77,7 +85,7 @@ uintptr_t _solo5_tls_data_offset(uintptr_t tls)
     uintptr_t data;
 #if defined(__x86_64__) || defined(__powerpc64__)
     data = tls;
-#elif defined(__aarch64__)
+#elif defined(__aarch64__) || (defined(__riscv) && (__riscv_xlen == 64))
     data = tls + sizeof(struct tcb);
 #else
 #error Unsupported architecture
@@ -88,14 +96,18 @@ uintptr_t _solo5_tls_data_offset(uintptr_t tls)
 
 solo5_result_t solo5_tls_init(uintptr_t tls)
 {
-    if ((void*)tls == NULL) return SOLO5_R_EINVAL;
+    if ((void *)tls == NULL)
+        return SOLO5_R_EINVAL;
 
-    /* set tp at its proper place in the TLS block */
-    uintptr_t *tmp = (uintptr_t*)solo5_tls_tp_offset(tls);
+#if !(defined(__riscv) && (__riscv_xlen == 64))
+    /* Set tp at its proper place in the TLS block. Not on RISC-V, where the
+     * thread variables start at tp itself and this would land on live data. */
+    uintptr_t *tmp = (uintptr_t *)solo5_tls_tp_offset(tls);
     *tmp = (uintptr_t)tmp;
+#endif
 
     /* copy the .tdata values */
-    memcpy((void*)_solo5_tls_data_offset(tls), TDATA, LTDATA);
+    memcpy((void *)_solo5_tls_data_offset(tls), TDATA, LTDATA);
 
     return SOLO5_R_OK;
 }

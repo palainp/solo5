@@ -42,10 +42,7 @@
 #include <machine/vmmvar.h>
 #include <sys/param.h>
 
-#include "hvt_openbsd_config.h"
-#ifdef HAVE_VMM_H
 #include <dev/vmm/vmm.h>
-#endif
 
 #include "hvt.h"
 #include "hvt_openbsd.h"
@@ -62,18 +59,25 @@ static struct hvt *cleanup_hvt;
 static void cleanup_vmd_fd(void)
 {
     if (cleanup_hvt != NULL && cleanup_hvt->b->vmd_fd != -1) {
-        if(close(cleanup_hvt->b->vmd_fd) == -1)
+        if (close(cleanup_hvt->b->vmd_fd) == -1)
             warn("close vmd_fd failed - still exiting");
     }
 }
 
 static void cleanup_vm(void)
 {
+#if OpenBSD < 202610 /* OpenBSD 7 */
     if (cleanup_hvt != NULL && cleanup_hvt->b->vcp_id != -1) {
         struct vm_terminate_params vtp = {.vtp_vm_id = cleanup_hvt->b->vcp_id};
         if (ioctl(cleanup_hvt->b->vmd_fd, VMM_IOC_TERM, &vtp) == -1)
             warn("terminate vmm ioctl failed - still exiting");
     }
+#else /* OpenBSD 8 */
+    if (cleanup_hvt != NULL && cleanup_hvt->b->vm_fd != -1) {
+        if (close(cleanup_hvt->b->vm_fd) == -1)
+            warn("close vm_fd failed - still exiting");
+    }
+#endif
 }
 
 struct hvt *hvt_init(size_t mem_size)
@@ -82,23 +86,26 @@ struct hvt *hvt_init(size_t mem_size)
     struct hvt_b *hvb;
     struct vm_create_params *vcp;
     struct vm_mem_range *vmr;
-    void *p;
 
-    if(geteuid() != 0) {
+    if (geteuid() != 0) {
         errno = EPERM;
         err(1, "need root privileges");
     }
 
-    hvt = calloc(1, sizeof (struct hvt));
+    hvt = calloc(1, sizeof(struct hvt));
     if (hvt == NULL)
         err(1, "calloc hv");
 
-    hvb = calloc(1, sizeof (struct hvt_b));
+    hvb = calloc(1, sizeof(struct hvt_b));
     if (hvb == NULL)
         err(1, "calloc");
 
     hvt->b = hvb;
     hvb->vmd_fd = -1;
+    hvb->vm_fd = -1;
+    hvb->vcp_id = -1;
+    hvb->kick_net_pipe[0] = -1;
+    hvb->kick_net_pipe[1] = -1;
 
     hvb->vmd_fd = open(VMM_NODE, O_RDWR);
     if (hvb->vmd_fd == -1)
@@ -107,7 +114,7 @@ struct hvt *hvt_init(size_t mem_size)
     cleanup_hvt = hvt;
     atexit(cleanup_vmd_fd);
 
-    vcp = calloc(1, sizeof (struct vm_create_params));
+    vcp = calloc(1, sizeof(struct vm_create_params));
     if (vcp == NULL)
         err(1, "calloc");
 
@@ -121,19 +128,22 @@ struct hvt *hvt_init(size_t mem_size)
     vcp->vcp_memranges[0].vmr_size = mem_size;
 
     vmr = &vcp->vcp_memranges[0];
-    p = mmap(NULL, vmr->vmr_size, PROT_READ | PROT_WRITE,
-        MAP_PRIVATE | MAP_ANON, -1, 0);
-    if (p == MAP_FAILED)
-        err(1, "mmap");
-
-    vmr->vmr_va = (vaddr_t)p;
-    hvt->mem = p;
-    hvt->mem_size = mem_size;
 
     if (ioctl(hvb->vmd_fd, VMM_IOC_CREATE, vcp) < 0)
         err(1, "create vmm ioctl failed - exiting");
 
+    hvt->mem = (uint8_t *)vmr->vmr_va;
+    hvt->guest_mem_size = mem_size;
+    hvt->mem_alloc_size = mem_size;
+#if OpenBSD < 202610 /* OpenBSD 7 */
     hvb->vcp_id = vcp->vcp_id;
+    hvb->vm_fd = hvb->vmd_fd;
+#else /* OpenBSD 8 */
+    hvb->vm_fd = vcp->vcp_fd;
+    if (close(hvb->vmd_fd) == -1)
+        err(1, "close vmd_fd");
+    hvb->vmd_fd = -1;
+#endif
     hvb->vcpu_id = 0; // the first and only cpu is at 0
 
     atexit(cleanup_vm);
@@ -141,7 +151,7 @@ struct hvt *hvt_init(size_t mem_size)
     return hvt;
 }
 
-#if HVT_DROP_PRIVILEGES
+#if defined(HVT_DROP_PRIVILEGES) && HVT_DROP_PRIVILEGES == 1
 void hvt_drop_privileges()
 {
     struct passwd *pw = getpwnam(VMD_USER);
@@ -156,9 +166,8 @@ void hvt_drop_privileges()
     if (chdir("/") == -1)
         err(1, "chdir(/)");
 
-    if (setgroups(1, &gid) ||
-            setresgid(gid, gid, gid) ||
-            setresuid(uid, uid, uid))
+    if (setgroups(1, &gid) || setresgid(gid, gid, gid) ||
+        setresuid(uid, uid, uid))
         err(1, "unable to revoke privs");
 
     /*
@@ -172,41 +181,39 @@ void hvt_drop_privileges()
 #endif
 
 int hvt_guest_mprotect(void *t_arg, uint64_t addr_start, uint64_t addr_end,
-        int prot)
+                       int prot)
 {
     struct hvt *hvt = t_arg;
-    int host_prot, ret;
 
-    assert(addr_start <= hvt->mem_size);
-    assert(addr_end <= hvt->mem_size);
+    assert(addr_start <= hvt->guest_mem_size);
+    assert(addr_end <= hvt->guest_mem_size);
     assert(addr_start < addr_end);
 
     uint8_t *vaddr_start = hvt->mem + addr_start;
     assert(vaddr_start >= hvt->mem);
     size_t size = addr_end - addr_start;
-    assert(size > 0 && size <= hvt->mem_size);
+    assert(size > 0 && size <= hvt->guest_mem_size);
 
+#if defined(VMM_IOC_MPROTECT_EPT)
     /*
      * Host-side page protections:
      *
      * Ensure that guest-executable pages are not also executable, but are
      * readable in the host.
      */
-    host_prot = prot;
+    int host_prot = prot;
     host_prot &= ~(PROT_EXEC);
     host_prot |= PROT_READ;
-    if(mprotect(vaddr_start, size, host_prot) == -1)
+    if (mprotect(vaddr_start, size, host_prot) == -1)
         return -1;
 
-    ret = 0;
-#if defined(VMM_IOC_MPROTECT_EPT)
     /*
      * Guest-side page protections:
      */
     struct hvt_b *hvb = hvt->b;
     struct vm_mprotect_ept_params *vmep;
 
-    vmep = calloc(1, sizeof (struct vm_mprotect_ept_params));
+    vmep = calloc(1, sizeof(struct vm_mprotect_ept_params));
     if (vmep == NULL) {
         warn("calloc");
         return -1;
@@ -219,9 +226,9 @@ int hvt_guest_mprotect(void *t_arg, uint64_t addr_start, uint64_t addr_end,
     vmep->vmep_size = size;
     vmep->vmep_prot = prot;
 
-    if (ioctl(hvb->vmd_fd, VMM_IOC_MPROTECT_EPT, vmep) < 0) {
-       err(1, "mprotect ept vmm ioctl failed - exiting");
+    if (ioctl(hvb->vm_fd, VMM_IOC_MPROTECT_EPT, vmep) < 0) {
+        err(1, "mprotect ept vmm ioctl failed - exiting");
     }
 #endif
-    return ret;
+    return 0;
 }

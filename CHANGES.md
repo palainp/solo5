@@ -1,3 +1,192 @@
+## v0.14.0 (2026-12-03)
+
+- Fix our CI about Ubuntu (@dinosaure, #712)
+- Fix when we read into a net device for the Muen backend (@ansiwen, @Kensan,
+  #710)
+- Offload support (@dinosaure, @reynir, @hannesm)
+
+  This new feature in Solo5 (available only on `hvt`) enables the management of
+  offload for network devices (checksum offload and segmentation offload). This
+  feature also increments the ABI version (from 2 to 3): this means that any
+  unikernel compiled with this version (or later) of Solo5 can only run with
+  `solo5-hvt` from the same version (or later).
+
+  This feature introduces a new option `--net-offload:<name>=options`, where
+  the name corresponds to the name of the network device and the options
+  correspond to a set (separated by commas) of options: `gro`, `csum`, `tso`
+  and `uso` (or `all` to include all of them). The `solo5-hvt` tender then
+  negotiates with the host system to determine which options are available and
+  subsequently passes this information to the unikernel via a new `offloads`
+  field (along with the `max_frame` field).
+
+  Based on this information, the unikernel can then process frames without
+  checking the checksum (`csum`) and write _"super"_ segments for TCP and/or
+  UDP (`tso` and `uso`). Based on this information, the unikernel can also
+  expect to process _"super"_ segments (`gro`).
+
+  The offload has been tested on all platforms and works on Linux, FreeBSD and
+  OpenBSD (DragonFly does not support the offload).
+
+  + #702: Introduce extra flags when we attach a TAP interface
+  + #713: Introduce the new option `--net:<name>=options`
+  + #707: Introduce a new `tap_frame.{c,h}` to introspect Ethernet frame with
+    offload options
+  + #714: Fix the name of our `tap_attach_with_flags` function
+  + #715: Reset the TAP interface and its options before to attach
+  + #716: Introduce new offload options for the guest (`offloads` and
+    `max_frame`). We also bump `HVT_ABI_VERSION` here.
+  + #717: Introduce a new `tap_offload.{c,h}` file to attach correctly a TAP
+    interface according offload options
+  + #721: Fix the message helper about `--net-offload` option
+  + #722: Fix conventional comments on header files
+  + #720: Finalize the offload support for hvt
+
+  All this work stems from #692, which initially summarised all the changes
+  required to support offload. The pull requests listed above are simply a
+  reworking and review of that initial work.
+- Fix the compilation on DragonFly (@mneumann, @dinosaure, #711)
+- Clean-up and fix our CI system (@shym, @hannesm, @dinosaure, #709)
+- Validate the type of mft entries (@hannesm, #719)
+- Fix our tests on OpenBSD (@omegametabroccolo, @dinosaure, #724)
+- Improve our AI policy (@hannesm, @dinosaure, #723)
+
+## v0.13.1 (2026-10-27)
+
+- Tender (spt/hvt): argument after --mem is only processed once
+  (#673 @danila-permogorskii)
+- spt tender: mention --version and MODULE OPTIONS in usage
+  (#672 @danila-permogorskii)
+- CI: drop permissions, update actions/checkout (#677 @shym)
+- CI: set HOST_CC and TARGET_CC for clang (#680 @shym)
+- check the C compiler on invocations (#678 @shym)
+- spt: split rodata and data (#680 @dinosaure)
+- validate device name and device type (#682 #686 #690 #691 @hannesm @reynir)
+- tenders: validate minimum note size (elf_load_note) (#687 @hannesm)
+- muen: make shmstream reader more robust, drop net packets with invalid size
+  (#688 @kensan)
+- hvt tender: adapt to OpenBSD 8 (#695 @dinosaure)
+- hvt tender: drop FreeBSD < 14 support (#698 @hannesm)
+- hvt tender: drop OpenBSD <= 7.7 support (#697 @hannesm)
+- retrieve and set MTU for pre-opened net device (#693 @dinosaure)
+- tap: initialize at setup time (#701 @dinosaure)
+- merge linker scripts, use C preprocessor for conditionals (#685 @shym)
+- linker scripts: assign both tdata and tbss to TLS (#689 @shym)
+- x86: pass -march=x86-64 explicitly (#703 @hannesm)
+- add a static assert about mft_entry (#700 @dinosaure)
+- add an AI policy (#675 @dinosaure)
+
+## v0.13.0 (2026-08-28)
+
+- Fix the compilation on Alpine and pass `-no-pie` option outside the `-Wl`
+  linker option (#667 @Zaneham, review by @hannesm and @Firobe)
+- Introduce a new `solo5-hvt` option `--no-net-ring` and allow on Linux to not
+  use the net ring buffer. Also, move under the asked memory amount such net
+  ring buffer (to not use more than what we want, spotted by @hannesm, see #669)
+  (#670 @dinosaure, review by @hannesm, @reynir, @palainp and @pocopepe)
+- Add riscv64 support to the spt target, and a build-only CI job for it
+  (#668 @Zaneham, review by @hannesm and @dinosaure)
+
+## v0.12.1 (2026-08-12)
+
+- roundup the memory for the ringbuffer to have the unikernel memory
+  page-aligned (#660 @dinosaure, fixes #659 by @pocopepe)
+- muen: update sinfo to 05, ABI version to 4 (#654 @reet-)
+- configure.sh: add "--disable-elftool" option (#657 @shym)
+- remove dead seccomp code (from hvt on linux) (#661 @pocopepe)
+- Makefile: install virtio support scripts only if virtio is enabled
+  (#655 @shym)
+- docs: fix broken links in architecture.md (#662 @danila-permogorskii)
+- Makefile: set SUBDIRS appropriately and use it (#655 @shym)
+- configure.sh: remove dead code, TARGET_CC is always initialised earlier
+  (#655 @shym)
+- configure.sh: fix parsing of `--prefix` when the path contains a '='
+  (#655 @shym)
+- configure.sh: replace "echo -n" with "printf" (#655 @shym)
+- CI: deduplicate runs (#655 @shym)
+- Remove travis.yml, remove build.sh and mentions of no-longer running surf
+  build CI (#651 #663 @hannesm)
+
+## v0.12.0 (2026-07-02)
+
+- Fix `solo5-hvt-debug` and disable capabilities on this specific binary
+  (spotted by @fnetz, @dinosaure, @hannesm, #643, #644)
+- Verify the version of the compiler (GCC and Clang) (#585, #645, #646,
+  @dinosaure, @hannesm)
+- Support of DragonFly (#640, @mneumann, @dinosaure, @hannesm)
+- Be able to softly power-off an unikernel on virtio (#499, #500, #501, #647,
+  @mbacarella, @kit-ty-kate, @dinosaure)
+
+## v0.11.0 (2026-05-28)
+
+- Lint our codebase with few warnings (@dinosaure, @hannesm, @MisterDA, #632)
+
+  Our codebase compiles with:
+  - `-Wshadow`
+  - `-Wpointer-arith`
+  - `-Wcast-qual`
+  - `-Wsign-compare`
+  - `-Wwrite-strings`
+
+  It ensures a better codebase and less undefined behaviors.
+- Apply `clang-format` on our codebase (@dinosaure, @hannesm, #633)
+- Fix the CAPSICUM support on FreeBSD
+  (@hannesm, @sg2342, spotted by @dinosaure, #636)
+- Improve performance on our net interfaces on Linux via `eventfd(2)`
+  (@dinosaure, @hannesm, @reynir, #637)
+
+  This PR changes deeply how we read and write on our TAP interface. This
+  change mainly concerns Linux and the use of `eventfd(2)` to avoid a full VM
+  exit whenever one wishes to write to a network interface. A few benchmarks
+  (using `iperf3`) have been carried out on Linux and FreeBSD. For the former,
+  an improvement was observed (around three times more data can be transferred
+  per second), whilst no regression was observed for the latter (though no
+  improvement either).
+
+  This change **does not involve** a breaking ABI change, meaning that the
+  tender can still run unikernels that have not been compiled with this version
+  and vice versa (a unikernel compiled with this version can be run by an older
+  tender).
+- `solo5-hvt` set-up `seccomp` filters
+  (@pocopepe, @dinosaure, @hannesm, #638, #282)
+
+  `solo5-hvt` requires `libseccomp` and add some filters.
+
+## v0.10.1 (2026-03-03)
+
+- VirtIO: negotiate EVENT_IDX, improves network performance roughly by a factor
+  of 2 (#630 @dinosaure)
+- VirtIO: add memory barriers (#630 @dinosaure)
+- Add better error reporting for ELF loader (#624 @m-wkr @hannesm, fixes #396)
+- configure.sh: Linux: force -no-pie for TARGET_CC_LDFLAGS (#629 @Firobe,
+  fixes #626 reported by @kit-ty-kate)
+- configure.sh: OpenBSD: fix TARGET_CC_FLAGS (#627 @omegametabroccolo)
+- Muen: update sinfo to 04 (@reet-, #622)
+- Opam: uniquify x-ci-accept-failures (@hannesm, adapted from @art-w
+  https://github.com/ocaml/opam-repository/pull/28865)
+- Fix typos (#621 #628 @hannesm)
+
+## v0.10.0 (2025-10-27)
+
+- Fix compilation on OpenBSD about `#ifdef` (@omegametabroccolo, @hannesm,
+  @reynir, #614, related with #600)
+- Add GitHub actions to test Solo5 on different platforms (@hannesm, #616, #617
+  & #540)
+- Do not use `-Wstringopt-overflow` when we use `clang` for `test_ssp`
+  (@hannesm, #607)
+- Show errors and exit instead of `assert false` (@shym, @edwintorok, @hannesm,
+  @reynir, #613 & #612)
+- Define `.note.GNU-stack` when it's needed (@shym, @Kensan, @hannesm, @palainp,
+  @dinosaure, #619, #570 & #562)
+- Detect MTU on TAP interface for hvt, spt and virtio (@reynir, @hannesm,
+  @dinosaure, #605 & #606)
+
+## v0.9.3 (2025-09-23)
+
+- Fix `test_ssp` on OpenBSD (@omegametabroccolo, #599)
+- Fix build of hvt on aarch64 (#601, @cmainas)
+- Adapt OpenBSD hvt tender with the new `vmm(4)` (@omegametabroccolo, @hannesm,
+  #600)
+
 ## v0.9.2 (2025-07-15)
 
 - Send FPU info to GDB in HVT server (@greydot, #571)

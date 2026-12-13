@@ -38,31 +38,34 @@ struct muchannel_reader {
     uint64_t size;
     uint64_t elements;
     uint64_t rc;
+    uint64_t channel_size;
 };
 
 /*
- * Initialize reader with given protocol.
+ * Initialize reader with given protocol, expected element size and size of the
+ * shared memory channel (including the header).
  */
-void muen_channel_init_reader(struct muchannel_reader *reader, uint64_t protocol);
+void muen_channel_init_reader(struct muchannel_reader *reader,
+                              uint64_t protocol, uint64_t element_size,
+                              uint64_t channel_size);
 
 /*
  * Read next element from given channel.
  */
-enum muchannel_reader_result muen_channel_read(
-        const struct muchannel * const channel,
-        struct muchannel_reader *reader,
-        void *element);
+enum muchannel_reader_result
+muen_channel_read(const struct muchannel *const channel,
+                  struct muchannel_reader *reader, void *element);
 
 /*
  * Drain all current channel elements.
  */
-void muen_channel_drain(const struct muchannel * const channel,
-            struct muchannel_reader *reader);
+void muen_channel_drain(const struct muchannel *const channel,
+                        struct muchannel_reader *reader);
 
 /*
  * Returns True if there is pending data in the channel.
  */
-bool muen_channel_has_pending_data(const struct muchannel * const channel,
-        struct muchannel_reader *reader);
+bool muen_channel_has_pending_data(const struct muchannel *const channel,
+                                   struct muchannel_reader *reader);
 
 #endif

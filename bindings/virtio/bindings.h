@@ -23,7 +23,7 @@
  *
  * This header file includes (supersedes) the common bindings.h for the virtio
  * implementation.
-*/
+ */
 
 #ifndef __VIRTIO_BINDINGS_H__
 #define __VIRTIO_BINDINGS_H__
@@ -48,6 +48,9 @@ int tscclock_init(void);
 uint64_t tscclock_monotonic(void);
 uint64_t rtc_gettimeofday(void);
 void cpu_block(uint64_t until);
+
+/* acpi.c: ACPI S5 power-off */
+void acpi_poweroff(void);
 
 /* pci.c: only enumerate for now */
 struct pci_config_info {

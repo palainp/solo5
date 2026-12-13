@@ -59,7 +59,34 @@ cc_get_header_deps()
     )
 }
 
-[ "$#" -ne 1 ] && die "Missing DESTDIR"
+# To interrogate the C preprocessor to know which compiler it is (GCC or clang)
+# and its major version number so that the following header_template can be
+# filled in with the proper strings and value (they appear in the same order
+# than the %s in the header_template)
+cpp_test='#ifdef __clang__
+!defined clang_major __clang_major__
+#else
+defined GNUC __GNUC__
+#endif
+'
+
+header_template='#if %s(__clang__) || __%s__ != %s
+#error "This Solo5 toolchain expects another C compiler version:\\
+ reinstall the opam %s package."
+#endif
+'
+
+gen_compiler_version_check()
+{
+    pkg="${OPAM_PACKAGE_NAME:-solo5}"
+    read def key ver
+    # def is either '!defined' (for Clang) or 'defined' (for GCC)
+    # key is either 'clang_major' or 'GNUC'
+    # ver is the major version number of the compiler
+    printf "$header_template" "$def" "$key" "$ver" "$pkg"
+}
+
+[ "$#" -ne 1 ] && die "Usage $0 <DESTDIR>"
 DESTDIR=$1
 . ../Makeconf.sh || die "Can't find ../Makeconf.sh"
 
@@ -69,11 +96,13 @@ if CC=${CONFIG_TARGET_CC} cc_is_clang; then
     case ${CONFIG_HOST} in
         # The BSDs don't ship some standard headers that we need in Clang's
         # resource directory. Appropriate these from the host system.
-        FreeBSD|OpenBSD)
+        FreeBSD|OpenBSD|DragonFly)
             SRCDIR=/usr/include
             SRCS="float.h stddef.h stdint.h stdbool.h stdarg.h"
             [ "${CONFIG_HOST}" = "FreeBSD" ] && \
                 SRCS="${SRCS} stdalign.h stdatomic.h"
+            [ "${CONFIG_HOST}" = "DragonFly" ] && \
+                SRCS="${SRCS} stdalign.h"
             DEPS="$(mktemp)"
             CC=${CONFIG_TARGET_CC} cc_get_header_deps ${SRCDIR} ${SRCS} \
                 >${DEPS} || \
@@ -82,6 +111,7 @@ if CC=${CONFIG_TARGET_CC} cc_is_clang; then
             DESTDIR="$(readlink -f ${DESTDIR})"
             Q=
             [ "${CONFIG_HOST}" = "FreeBSD" ] && Q="--quiet"
+            [ "${CONFIG_HOST}" = "DragonFly" ] && Q="--quiet"
             (cd ${SRCDIR} && cpio ${Q} -Lpdm ${DESTDIR} <${DEPS}) || \
                 die "Failure copying host headers"
             rm ${DEPS}
@@ -93,12 +123,46 @@ if CC=${CONFIG_TARGET_CC} cc_is_clang; then
             ;;
     esac
 else
-    # For GCC there isn't an equivalent of -nostdlibinc, so we need to
-    # appropriate all of its internal headers.
-    SRCDIR="$(${CONFIG_TARGET_CC} -print-file-name=include)"
-    [ -d "${SRCDIR}" ] || die "Cannot determine gcc include directory"
-    cp -R "${SRCDIR}/." ${DESTDIR} || \
-        die "Failure copying host headers"
+    case ${CONFIG_HOST} in
+        DragonFly)
+            # DragonFly's system gcc compiler returns "include" when
+            # called with "-print-file-name=include". The gcc's from
+            # the ports collection instead properly return an
+            # absolute path.
+            SRCDIR="$(${CONFIG_TARGET_CC} -print-file-name=include)"
+
+	    if [ "${SRCDIR}" = "include" ]; then
+                SRCDIR=/usr/include
+                SRCS="float.h stddef.h stdint.h stdbool.h stdarg.h stdalign.h"
+                DEPS="$(mktemp)"
+                CC=${CONFIG_TARGET_CC} cc_get_header_deps ${SRCDIR} ${SRCS} \
+                    >${DEPS} || \
+                    die "Failure getting dependencies of host headers"
+                # cpio will fail if CRT_INCDIR is below a symlink, so squash that
+                DESTDIR="$(readlink -f ${DESTDIR})"
+                Q="--quiet"
+                (cd ${SRCDIR} && cpio ${Q} -Lpdm ${DESTDIR} <${DEPS}) || \
+                    die "Failure copying host headers"
+                rm ${DEPS}
+            else
+                [ -d "${SRCDIR}" ] || die "Cannot determine gcc include directory"
+                cp -R "${SRCDIR}/." ${DESTDIR} || \
+                    die "Failure copying host headers"
+            fi
+            ;;
+
+        *)
+            # For GCC there isn't an equivalent of -nostdlibinc, so we need to
+            # appropriate all of its internal headers.
+            SRCDIR="$(${CONFIG_TARGET_CC} -print-file-name=include)"
+            [ -d "${SRCDIR}" ] || die "Cannot determine gcc include directory"
+            cp -R "${SRCDIR}/." ${DESTDIR} || \
+                die "Failure copying host headers"
+            ;;
+    esac
 fi
+
+printf %s "$cpp_test" | ${CONFIG_TARGET_CC} -E -P -x c - | sed '/^$/d' | \
+  gen_compiler_version_check > "${DESTDIR}/solo5-compiler-check.h"
 
 cleanup

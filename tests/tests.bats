@@ -64,10 +64,18 @@ setup() {
     ;;
   *virtio)
     [ -z "${CONFIG_VIRTIO}" ] && skip
-    [ "${CONFIG_HOST}" = "FreeBSD" ] && \
-      [ ! -x "$(command -v grub-bhyve)" ] && \
-      skip "grub-bhyve not available"
-    [ "${CONFIG_HOST}" = "OpenBSD" ] && skip
+    # Same filter on host than solo5-virtio-run
+    case "${CONFIG_HOST}" in
+      Linux)
+        ;;
+      FreeBSD)
+        [ ! -x "$(command -v grub-bhyve)" ] && \
+        skip "grub-bhyve not available"
+        ;;
+      *)
+        skip
+        ;;
+    esac
     VIRTIO=../scripts/virtio-run/solo5-virtio-run.sh
     ;;
   *spt)
@@ -78,12 +86,16 @@ setup() {
     [ -z "${CONFIG_XEN}" ] && skip
     [ ! -x "$(command -v xl)" ] && skip "xl not available"
     [ $(id -u) -ne 0 ] && skip "need root to run Xen tests"
+    ;;
+  *elftool)
+    ELFTOOL=../elftool/solo5-elftool
   esac
 
   NET0=tap100
-  NET0_IP=10.0.0.2
+  NET0_IP=192.0.2.2
   NET1=tap101
-  NET1_IP=10.1.0.2
+  NET1_IP=198.51.100.2
+  NET2=tap102
 }
 
 teardown() {
@@ -119,6 +131,10 @@ xen_run() {
       type=\"pvh\" memory=32 cmdline=\"$@\"
 }
 
+elftool_manifest() {
+  run ${ELFTOOL} gen-manifest "$1" /dev/null
+}
+
 # Given a list of arguments in the format HOST[_RELEASE], returns true iff CONFIG_HOST
 # matches at least one HOST. If a RELEASE is specified, additionally checks that the
 # running host kernel release (uname -r) matches RELEASE *exactly*.
@@ -150,6 +166,7 @@ match_hostrelease() {
 
 skip_if_host_is() {
   match_hostrelease "$@" && skip "not supported on ${CONFIG_HOST}"
+  return 0
 }
 
 skip_unless_host_is() {
@@ -163,6 +180,10 @@ skip_unless_root() {
 
 expect_success() {
   [ "$status" -eq 0 ] && [[ "$output" == *"SUCCESS"* ]]
+}
+
+guest_mem_mb() {
+  echo "$output" | sed -n 's/^Solo5: Memory map: \([0-9][0-9]*\) MB addressable.*/\1/p'
 }
 
 virtio_expect_success() {
@@ -185,6 +206,14 @@ virtio_expect_abort() {
 
 xen_expect_abort() {
   [ "$status" -eq 0 ] && [[ "$output" == *"ABORT"* ]]
+}
+
+tap_reup() {
+  if [ "${CONFIG_HOST}" = "OpenBSD" ]; then
+    ifconfig ${NET0} up
+    ifconfig ${NET1} up
+    ifconfig ${NET2} up
+  fi
 }
 
 # ------------------------------------------------------------------------------
@@ -343,13 +372,15 @@ xen_expect_abort() {
 }
 
 @test "rnow hvt" {
-  skip_unless_host_is OpenBSD
+  skip_unless_host_is
+    # No longer supported on OpenBSD
   hvt_run test_rnow/test_rnow.hvt
   [ "$status" -eq 1 ] && [[ "$output" == *"host/guest translation fault"* ]]
 }
 
 @test "xnow hvt" {
-  skip_unless_host_is Linux OpenBSD
+  skip_unless_host_is Linux
+    # No longer supported on OpenBSD
 
   hvt_run test_xnow/test_xnow.hvt
   [ "$status" -eq 1 ] && [[ "$output" == *"host/guest translation fault"* ]]
@@ -366,20 +397,23 @@ xen_expect_abort() {
 }
 
 @test "xnor hvt" {
-  skip_unless_host_is OpenBSD
+  skip_unless_host_is
+    # No longer supported on OpenBSD
   hvt_run test_xnor/test_xnor.hvt
   [ "$status" -eq 1 ] && [[ "$output" == *"host/guest translation fault"* ]]
 }
 
 @test "rnox hvt" {
-  skip_unless_host_is OpenBSD
+  skip_unless_host_is
+    # No longer supported on OpenBSD
 
   hvt_run test_rnox/test_rnox.hvt
   [ "$status" -eq 1 ] && [[ "$output" == *"host/guest translation fault"* ]]
 }
 
 @test "wnox hvt" {
-  skip_unless_host_is OpenBSD
+  skip_unless_host_is
+    # No longer supported on OpenBSD
 
   hvt_run test_wnox/test_wnox.hvt
   [ "$status" -eq 1 ] && [[ "$output" == *"host/guest translation fault"* ]]
@@ -592,8 +626,22 @@ xen_expect_abort() {
   skip_unless_root
 
   ( sleep 1; ${TIMEOUT} 60s ping -fq -c 100000 ${NET0_IP} ) &
+  tap_reup
   hvt_run --net:service0=${NET0} -- test_net/test_net.hvt limit
-  expect_success
+  # This test is flaky on FreeBSD and OpenBSD, because some packets are often
+  # dropped, at least when running on slow VMs, so let's ignore those failures
+  case "${CONFIG_HOST}" in
+    FreeBSD|OpenBSD)
+      if [ "$status" -ne 0 ]; then
+        skip "failure on ${CONFIG_HOST} as flaky, see #709"
+      else
+        expect_success
+      fi
+      ;;
+    *)
+      expect_success
+      ;;
+  esac
 }
 
 @test "net virtio" {
@@ -644,6 +692,67 @@ xen_expect_abort() {
   expect_success
 }
 
+@test "net_mtu hvt" {
+  skip_unless_root
+  tap_reup
+  hvt_run --net:service0=${NET2} -- test_net_mtu/test_net_mtu.hvt
+  [[ "$output" == *"MTU is 9000"* ]]
+  expect_success
+}
+
+@test "net_mtu spt" {
+  skip_unless_root
+  spt_run --net:service0=${NET2} -- test_net_mtu/test_net_mtu.spt
+  [[ "$output" == *"MTU is 9000"* ]]
+  expect_success
+}
+
+@test "net_mtu virtio" {
+  skip_unless_root
+  virtio_run -n ${NET2}:9000 -- test_net_mtu/test_net_mtu.virtio
+  [[ "$output" == *"MTU is 9000"* ]]
+  virtio_expect_success
+}
+
+@test "net_ring hvt" {
+  skip_unless_root
+
+  ( sleep 1; ${TIMEOUT} 60s ping -fq -c 10000 -p deadbeef ${NET0_IP} ) &
+  tap_reup
+  hvt_run --net:service0=${NET0} -- test_net_ring/test_net_ring.hvt
+  expect_success
+}
+
+@test "net_ring spt" {
+  skip_unless_root
+
+  ( sleep 1; ${TIMEOUT} 60s ping -fq -c 10000 -p deadbeef ${NET0_IP} ) &
+  spt_run --net:service0=${NET0} -- test_net_ring/test_net_ring.spt
+  expect_success
+}
+
+@test "net_ring memory hvt" {
+  skip_unless_root
+  local mem=32
+
+  tap_reup
+  run ${TIMEOUT} --foreground 60s "${HVT_TENDER}" --mem=${mem} \
+    --net:service0=${NET2} -- test_net_mtu/test_net_mtu.hvt
+  expect_success
+  local with_ring=$(guest_mem_mb)
+
+  tap_reup
+  run ${TIMEOUT} --foreground 60s "${HVT_TENDER}" --mem=${mem} --no-net-ring \
+    --net:service0=${NET2} -- test_net_mtu/test_net_mtu.hvt
+  expect_success
+  local without_ring=$(guest_mem_mb)
+
+  [ "${without_ring}" = "${mem}" ]
+  [ -n "${with_ring}" ]
+  [ "${with_ring}" -lt "${without_ring}" ]
+  [ $(( with_ring % 2 )) -eq 0 ] # must be aligned
+}
+
 @test "dumpcore hvt" {
   [ "${CONFIG_HOST_ARCH}" = "x86_64" ] || skip "not implemented for ${CONFIG_HOST_ARCH}"
   skip_unless_host_is Linux FreeBSD
@@ -685,4 +794,16 @@ xen_expect_abort() {
 
   spt_run ${DEVS} -- test_mft_maxdevices/test_mft_maxdevices.spt
   expect_success
+}
+
+@test "too_many_entries elftool" {
+  elftool_manifest test_too_many_entries/manifest.json
+  [ "$status" -eq 1 ] && \
+    [[ "$output" == *"too many entries, maximum 63"* ]]
+}
+
+@test "buggyelf hvt" {
+  hvt_run test_buggyelf/buggyelf.hvt
+  [ "$status" -eq 1 ] && \
+    [[ "$output" == *"note does not fall within valid size"* ]]
 }

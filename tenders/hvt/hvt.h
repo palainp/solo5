@@ -41,7 +41,7 @@
 /*
  * HVT_DROP_PRIVILEGES (1) enables the function hvt_drop_privileges
  * please see hvt_drop_privileges for more information
- * HCT_DROP_PRIVILEGES would be disabled in a debugging scenario
+ * HVT_DROP_PRIVILEGES would be disabled in a debugging scenario
  * where the hvt has to create/modify files outside it normal operating domain
  */
 #ifndef HVT_DROP_PRIVILEGES
@@ -54,7 +54,8 @@
  */
 struct hvt {
     uint8_t *mem;
-    size_t mem_size;
+    size_t guest_mem_size;
+    size_t mem_alloc_size;
     uint64_t cpu_cycle_freq;
     hvt_gpa_t cpu_boot_info_base;
     struct hvt_b *b;
@@ -64,29 +65,51 @@ struct hvt {
  * Check that (gpa) and (gpa + sz) are within guest memory. Returns a host-side
  * pointer to (gpa) if successful, aborts if not.
  */
-#define HVT_CHECKED_GPA_P(hvt, gpa, sz) \
+#define HVT_CHECKED_GPA_P(hvt, gpa, sz)                                        \
     hvt_checked_gpa_p((hvt), (gpa), (sz), __FILE__, __LINE__)
 
 inline void *hvt_checked_gpa_p(struct hvt *hvt, hvt_gpa_t gpa, size_t sz,
-        const char *file, int line)
+                               const char *file, int line)
 {
     hvt_gpa_t r;
 
-    if ((gpa >= hvt->mem_size) || add_overflow(gpa, sz, r) ||
-            (r >= hvt->mem_size)) {
-        errx(1, "%s:%d: Invalid guest access: gpa=0x%" PRIx64 ", sz=%zu",
-                file, line, gpa, sz);
-    }
-    else {
+    if ((gpa >= hvt->guest_mem_size) || add_overflow(gpa, sz, r) ||
+        (r >= hvt->guest_mem_size)) {
+        errx(1, "%s:%d: Invalid guest access: gpa=0x%" PRIx64 ", sz=%zu", file,
+             line, gpa, sz);
+    } else {
         return (void *)(hvt->mem + gpa);
     }
 }
 
 /*
- * Initialise hypervisor, with (mem_size) bytes of guest memory.
- * (hvt->mem) and (hvt->mem_size) are valid after this function has been called.
+ * Initialise hypervisor, with (guest_mem_size) bytes of guest memory.
+ * (hvt->mem) and (hvt->guest_mem_size) are valid after this function has been
+ * called.
  */
 struct hvt *hvt_init(size_t mem_size);
+
+/*
+ * Reserve guest memory for the network ring buffer, if a NET_BASIC device is
+ * present in the manifest. Must be called before hvt_vcpu_init() so that the
+ * initial stack pointer is placed below the ring area.
+ */
+void hvt_net_reserve_ring(struct hvt *hvt, struct mft *mft);
+
+/*
+ * Rounds up (mem_size) to the next architecture page boundary.
+ * Unlike hvt_mem_size() which rounds down, this is used when adding overhead
+ * (e.g. ring buffer) to an already-aligned base size.
+ */
+void hvt_mem_size_roundup(size_t *mem_size);
+
+/*
+ * Returns the extra guest memory needed for the network ring buffer, rounded
+ * up to the architecture page boundary, or 0 if no NET_BASIC device is
+ * attached in the manifest. The return value is roundup on the system page.
+ * Must be called after command-line parsing has set the attached flags.
+ */
+size_t hvt_net_mem_overhead(struct mft *mft);
 
 /*
  * Computes the memory size to use for this tender, based on the user-provided
@@ -105,16 +128,16 @@ void hvt_vcpu_init(struct hvt *hvt, hvt_gpa_t gpa_ep);
  * The manifest provided will be *copied* into guest memory.
  */
 void hvt_boot_info_init(struct hvt *hvt, hvt_gpa_t gpa_kend, int cmdline_argc,
-        char **cmdline_argv, struct mft *mft, size_t mft_size);
+                        char **cmdline_argv, struct mft *mft, size_t mft_size);
 
 /*
  * Apply page protections to guest memory. See guest_mprotect_fn_t in elf.h for
  * a full description.
  */
 int hvt_guest_mprotect(void *t_arg, uint64_t addr_start, uint64_t addr_end,
-        int prot);
+                       int prot);
 
-#if HVT_DROP_PRIVILEGES
+#if defined(HVT_DROP_PRIVILEGES) && HVT_DROP_PRIVILEGES == 1
 /*
  * Drop privileges. This function is called by the tender before entering the
  * VCPU loop, after guest memory has been set up and all host resources have
@@ -122,6 +145,15 @@ int hvt_guest_mprotect(void *t_arg, uint64_t addr_start, uint64_t addr_end,
  * required to run the guest at this point.
  */
 void hvt_drop_privileges();
+#endif
+
+#if defined(__linux__)
+/*
+ * Drop the seccomp filter on the tender. Linux-only, called from
+ * hvt_drop_privileges() once host setup is finished. Implementation
+ * is in hvt_seccomp_linux.c.
+ */
+void hvt_seccomp_apply(void);
 #endif
 
 /*
@@ -173,7 +205,7 @@ extern hvt_vmexit_fn_t hvt_core_vmexits[];
 struct hvt_module_ops {
     int (*setup)(struct hvt *hvt, struct mft *mft);
     int (*handle_cmdarg)(char *cmdarg, struct mft *mft);
-    char *(*usage)(void);
+    const char *(*usage)(void);
 };
 
 struct hvt_module {
@@ -191,13 +223,10 @@ struct hvt_module {
  * Note that alignment of the struct is explicitly set, otherwise the linker
  * will pick a default that does not match the compiler's alignment.
  */
-#define DECLARE_MODULE(module_name, ...) \
-    static struct hvt_module __module_ ##module_name \
-    __attribute((section("modules"), aligned(8))) \
-    __attribute((used)) = { \
-	.name = #module_name, \
-	.ops = { __VA_ARGS__ } \
-    };
+#define DECLARE_MODULE(module_name, ...)                                       \
+    static struct hvt_module __module_##module_name                            \
+        __attribute((section("modules"), aligned(8)))                          \
+        __attribute((used)) = {.name = #module_name, .ops = {__VA_ARGS__}};
 
 /*
  * GDB specific functions to be implemented on all backends for all
@@ -248,7 +277,7 @@ int hvt_gdb_read_last_signal(struct hvt *hvt, int *signal);
  * Returns 0 if success, -1 otherwise.
  */
 int hvt_gdb_add_breakpoint(struct hvt *hvt, gdb_breakpoint_type type,
-                            hvt_gpa_t addr, size_t len);
+                           hvt_gpa_t addr, size_t len);
 
 /*
  * Remove a breakpoint of type software or hardware, at address addr.  len is
@@ -256,6 +285,6 @@ int hvt_gdb_add_breakpoint(struct hvt *hvt, gdb_breakpoint_type type,
  * Returns 0 if success, -1 otherwise.
  */
 int hvt_gdb_remove_breakpoint(struct hvt *hvt, gdb_breakpoint_type type,
-                               hvt_gpa_t addr, size_t len);
+                              hvt_gpa_t addr, size_t len);
 
 #endif /* HVT_H */
